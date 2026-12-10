@@ -1,0 +1,12 @@
+.DS_Store
+/build/
+/.run/
+/experiments/
+*.app/
+*.csv
+*.log
+*.avt
+*.vfx-world
+*.vfxz-world
+*.heic
+*.private.json

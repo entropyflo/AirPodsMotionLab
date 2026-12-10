@@ -1,0 +1,102 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AirPods Motion Lab</title><style>
+*{box-sizing:border-box}body{margin:0;background:#101318;color:#e8edf4;font:14px -apple-system,BlinkMacSystemFont,sans-serif}main{max-width:1180px;margin:auto;padding:28px}header,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}h1{font-size:27px;margin:0;letter-spacing:-.6px}h2{font-size:15px;margin:0 0 12px}small,.muted{color:#91a0b3}button{background:#262f3c;color:#f2f6fc;border:1px solid #3b485a;padding:9px 14px;border-radius:9px;cursor:pointer}button.primary{background:#d5e7ff;color:#14243c;border:0;font-weight:650}button:hover{filter:brightness(1.2)}.panel{background:#191e26;border:1px solid #303946;border-radius:16px;padding:18px}.grid{display:grid;grid-template-columns:1.2fr 1fr;gap:16px;margin-top:16px}.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:16px 0}.metric{background:#191e26;border:1px solid #303946;padding:14px;border-radius:12px}.metric b{display:block;font-size:29px;font-variant-numeric:tabular-nums;margin:6px 0}.status{font-size:13px;padding:7px 12px;border:1px solid #485568;border-radius:20px}.live{color:#8ee7b6;border-color:#3d815b}canvas{width:100%;display:block;background:#12171e;border-radius:12px}#head{height:420px}#plot{height:240px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{padding:10px 6px;border-bottom:1px solid #303946;text-align:right}td:first-child,th:first-child{text-align:left}th{color:#91a0b3;font-weight:500}.legend{display:flex;gap:14px;flex-wrap:wrap;margin:8px 0}p{line-height:1.65;margin:8px 0}.note{font-size:12px;color:#91a0b3}.toggle{display:flex;align-items:center;gap:5px}input{accent-color:#9bbfff}@media(max-width:760px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}main{padding:14px}}
+</style></head><body><main><header><div><h1>AirPods Motion Lab</h1><small>Head motion lab · Core Motion · Local only</small></div><div id="status" class="status">Connecting</div></header>
+<div class="metrics"><div class="metric"><small>Yaw · Turn (relative)</small><b id="yaw">—</b><small>°</small></div><div class="metric"><small>Pitch · Tilt (relative)</small><b id="pitch">—</b><small>°</small></div><div class="metric"><small>Roll · Roll (relative)</small><b id="roll">—</b><small>°</small></div><div class="metric"><small>Measured sensor rate</small><b id="hz">—</b><small>Hz · last 2 s of timestamps</small></div><div class="metric"><small>Angular speed</small><b id="speed">—</b><small>°/s · 3-axis magnitude</small></div><div class="metric"><small>Latest sample age</small><b id="age">—</b><small>ms · since Mac received it</small></div></div>
+<div class="bar"><div><button class="primary" id="zero">Calibrate forward</button> <button id="reset">Reset ranges</button> <button id="restart">Reconnect</button> <button id="export">Export CSV</button></div><label class="toggle"><input id="invert" type="checkbox">Invert 3D rotation</label></div>
+<div class="grid"><section class="panel"><div class="bar" style="margin-bottom:10px"><h2 style="margin:0">Live 3D orientation</h2><div style="display:flex;gap:8px"><select id="avatarMode" style="background:#262f3c;color:#e8edf4;border:1px solid #485568;border-radius:8px;padding:8px"><option value="mesh" selected>Original 3D model</option><option value="memoji">Apple Memoji (experimental)</option></select><button id="resetView">Reset view</button></div></div><canvas id="head"></canvas><p class="note">Drag to orbit · Scroll to zoom · Double-click to reset. View changes do not affect sensor readings. Blue arrow: forward.</p></section>
+<section class="panel"><h2>Orientation · last 8 seconds</h2><div class="legend"><span style="color:#7ab7ff">● Yaw</span><span style="color:#f5b76c">● Pitch</span><span style="color:#8be2b1">● Roll</span></div><canvas id="plot"></canvas><p class="note">Auto-scaling chart. Sensor sample rate is independent of browser rendering rate.</p></section>
+<section class="panel"><h2>Range and short-term stability</h2><table><thead><tr><th>Axis</th><th>Min °</th><th>Max °</th><th>Span °</th><th>2 s σ °</th></tr></thead><tbody id="ranges"></tbody></table><p class="note">Ranges since reset. The 2 s standard deviation includes real motion; assess noise only while still. Angles are unwrapped across ±180°. Compare limits against a physical reference.</p></section>
+<section class="panel"><h2>Raw Core Motion data</h2><table><tbody id="raw"></tbody></table><p class="note" id="detail">Waiting for samples…</p></section></div>
+<section class="panel" style="margin-top:16px"><h2>Suggested test procedure</h2><p>Face forward and calibrate. Hold still for 10 seconds, then turn slowly by a few degrees. Turn left/right within a comfortable range, look up/down, and tilt sideways. Return to center and compare drift, range, and dropouts. This measures orientation, not spatial position; absolute accuracy and end-to-end latency require an external reference.</p></section></main>
+<script>
+const $=id=>document.getElementById(id), D=180/Math.PI, colors=['#7ab7ff','#f5b76c','#8be2b1'];let seq=0,latest=null,base=null,baseAngles=null,lastAngles=null,history=[],records=[],ranges=null,relative=[0,0,0],rate=0,sd=[0,0,0],statusData=null,dirty=true;
+const inv=q=>[-q[0],-q[1],-q[2],q[3]], mul=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
+const rot=(v,q)=>mul(mul(q,[...v,0]),inv(q)).slice(0,3);const fmt=(n,p=2)=>Number.isFinite(n)?n.toFixed(p):'—';const wrap=x=>((x+180)%360+360)%360-180;
+function reset(){ranges=null;history=[];records=[];dirty=true}
+function zero(){if(!latest)return;base=latest.q.slice();baseAngles=latest.angles.map(x=>x*D);lastAngles=[0,0,0];relative=[0,0,0];reset()}
+$('zero').onclick=zero;$('reset').onclick=reset;$('restart').onclick=async()=>{await fetch('/restart',{method:'POST'});};$('invert').onchange=()=>dirty=true;
+function consume(s){latest=s;if(!base){base=s.q.slice();baseAngles=s.angles.map(x=>x*D);lastAngles=[0,0,0]}const a=s.angles.map((x,i)=>wrap(x*D-baseAngles[i]));relative=a.map((x,i)=>lastAngles[i]+wrap(x-lastAngles[i]));lastAngles=relative.slice();const v=relative.slice();if(!ranges)ranges=v.map(x=>[x,x]);else v.forEach((x,i)=>{ranges[i][0]=Math.min(ranges[i][0],x);ranges[i][1]=Math.max(ranges[i][1],x)});history.push({t:s.t,v});while(history.length&&history[0].t<s.t-8)history.shift();records.push({s,v});if(records.length>30000)records.shift();dirty=true}
+async function poll(){try{const r=await fetch('/data?after='+seq,{cache:'no-store'});const d=await r.json();if(d.seq<seq){seq=0;base=null;reset()}statusData=d;for(const s of d.samples){if(s.seq>seq){consume(s);seq=s.seq}}const recent=latest?history.filter(h=>h.t>=latest.t-2):[];if(recent.length>1){rate=(recent.length-1)/(recent.at(-1).t-recent[0].t);sd=[0,1,2].map(i=>{const m=recent.reduce((a,h)=>a+h.v[i],0)/recent.length;return Math.sqrt(recent.reduce((a,h)=>a+(h.v[i]-m)**2,0)/recent.length)})}updateUI()}catch(e){$('status').className='status';$('status').textContent='Local bridge disconnected';}finally{setTimeout(poll,40)}}
+function updateUI(){let d=statusData,live=d.age>=0&&d.age<.7;$('status').className='status'+(live?' live':'');$('status').textContent=live?'● Receiving sensor data':d.status+' · '+(d.error||'No recent samples');$('age').textContent=d.age>=0?fmt(d.age*1000,0):'—';$('hz').textContent=live&&rate>0?fmt(rate,1):'—';if(!latest)return;['yaw','pitch','roll'].forEach((k,i)=>$(k).textContent=fmt(relative[i]));$('speed').textContent=fmt(Math.hypot(...latest.gyro)*D,1);$('ranges').innerHTML=['Yaw','Pitch','Roll'].map((k,i)=>'<tr><td>'+k+'</td><td>'+fmt(ranges?.[i][0])+'</td><td>'+fmt(ranges?.[i][1])+'</td><td>'+fmt(ranges?ranges[i][1]-ranges[i][0]:NaN)+'</td><td>'+fmt(sd[i],3)+'</td></tr>').join('');const row=(k,v)=>'<tr><td>'+k+'</td><td>'+v+'</td></tr>';$('raw').innerHTML=row('Raw yaw / pitch / roll (°)',latest.angles.map(x=>fmt(x*D)).join(' / '))+row('Quaternion x / y / z / w',latest.q.map(x=>fmt(x,4)).join(' / '))+row('Angular velocity x / y / z (°/s)',latest.gyro.map(x=>fmt(x*D,1)).join(' / '))+row('User acceleration x / y / z (g)',latest.acc.map(x=>fmt(x,3)).join(' / '))+row('Gravity x / y / z (g)',latest.gravity.map(x=>fmt(x,3)).join(' / '));$('detail').textContent='Sample #'+latest.seq+' · Auth '+d.auth+' · Available '+d.available+' · Recorded '+records.length+' samples'}
+function setup(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1,w=Math.max(1,Math.round(r.width*d)),h=Math.max(1,Math.round(r.height*d));if(c.width!==w||c.height!==h){c.width=w;c.height=h}const ctx=c.getContext('2d');ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,r.width,r.height);return [ctx,r.width,r.height]}
+
+let orbit={az:.22,el:.10,zoom:1},drag=null;
+const mesh=[];
+function face(vs,color){mesh.push({vs,color})}
+const rings=[[-1.07,.015,-.05,.04],[-.97,.29,.02,.32],[-.83,.44,.01,.48],[-.66,.53,-.015,.57],[-.42,.65,-.025,.66],[-.15,.70,-.04,.70],[.12,.70,-.055,.73],[.36,.68,-.06,.72],[.59,.65,-.08,.68],[.79,.55,-.10,.56],[.96,.34,-.10,.37],[1.04,.015,-.10,.015]];
+function profile(z){let i=0;while(i<rings.length-2&&z>rings[i+1][0])i++;const a=rings[i],b=rings[i+1],t=Math.max(0,Math.min(1,(z-a[0])/(b[0]-a[0])));return a.slice(1).map((v,k)=>v+(b[k+1]-v)*t)}
+const bell=(x,c,s)=>Math.exp(-(((x-c)/s)**2));
+function headPoint(z,theta){let [w,cy,d]=profile(z),x=w*Math.cos(theta),s=Math.sin(theta),y=cy+d*s;if(s>0){const front=s**2;let shape=.055*bell(z,-.27,.20)*(bell(x,.36,.20)+bell(x,-.36,.20))-.11*bell(z,.19,.12)*(bell(x,.28,.16)+bell(x,-.28,.16))+.04*bell(z,.39,.13)*(bell(x,.28,.24)+bell(x,-.28,.24))+.08*bell(z,-.82,.12)*bell(x,0,.27)+.09*bell(z,-.48,.16)*bell(x,0,.32);y+=shape*front}return [x,y,z]}
+function frontY(x,z){const [w]=profile(z);return headPoint(z,Math.acos(Math.max(-.999,Math.min(.999,x/w))))[1]}
+function headMesh(){let m=42,n=64;for(let i=0;i<m;i++){let z=-1.07+2.11*i/m,z2=-1.07+2.11*(i+1)/m;for(let j=0;j<n;j++){let a=j*2*Math.PI/n,b=(j+1)*2*Math.PI/n;face([headPoint(z,a),headPoint(z,b),headPoint(z2,b),headPoint(z2,a)],[186,142,116])}}}
+function ellipsoid(center,radii,col,n=24,m=14,tilt=0){const p=(i,j)=>{let t=Math.PI*i/m,a=2*Math.PI*j/n,x=radii[0]*Math.sin(t)*Math.cos(a),y=radii[1]*Math.sin(t)*Math.sin(a),z=radii[2]*Math.cos(t);return [center[0]+x*Math.cos(tilt)-z*Math.sin(tilt),center[1]+y,center[2]+x*Math.sin(tilt)+z*Math.cos(tilt)]};for(let i=0;i<m;i++)for(let j=0;j<n;j++)face([p(i,j),p(i+1,j),p(i+1,j+1),p(i,j+1)],col)}
+headMesh();
+// Neck and ears: distinct outer cartilage, concha and AirPods.
+ellipsoid([0,-.10,-1.05],[.35,.35,.48],[167,125,103]);
+for(const side of [-1,1]){ellipsoid([side*.66,-.045,-.03],[.17,.145,.31],[181,127,104],24,18,side*.10);ellipsoid([side*.755,.025,-.025],[.058,.096,.20],[132,86,73]);ellipsoid([side*.725,.09,-.15],[.09,.10,.105],[195,146,121]);ellipsoid([side*.76,.075,.025],[.105,.105,.11],[237,241,245]);ellipsoid([side*.775,.11,-.14],[.040,.045,.18],[240,244,248],20,12,side*.13);ellipsoid([side*.80,.146,.045],[.016,.018,.031],[50,55,60],12,8)}
+// Nose: sloping bridge, tip, nostrils.
+ellipsoid([0,frontY(0,.16)+.035,.11],[.095,.105,.26],[191,145,119],24,18);
+ellipsoid([0,frontY(0,-.16)+.13,-.18],[.135,.15,.105],[195,147,120],24,16);
+for(const side of [-1,1]){ellipsoid([side*.104,frontY(side*.104,-.21)+.085,-.235],[.08,.095,.07],[181,129,107]);ellipsoid([side*.09,frontY(side*.09,-.25)+.115,-.275],[.043,.044,.018],[82,49,42],16,10)}
+// Recessed eyes, eyelids and eyebrows.
+for(const side of [-1,1]){const x=side*.285,z=.19,y=frontY(x,z);ellipsoid([x,y+.009,z],[.154,.054,.080],[134,94,79]);ellipsoid([x,y+.035,z],[.137,.055,.055],[223,220,208],28,16);ellipsoid([x,y+.089,z],[.039,.014,.041],[83,67,48],22,14);ellipsoid([x,y+.100,z],[.020,.009,.022],[24,26,26],20,12);ellipsoid([x-.012,y+.109,z+.015],[.009,.004,.009],[250,247,236],12,8);
+for(let j=0;j<12;j++){let t=j/11,xx=x+(t-.5)*.28,zz=.365+.035*Math.sin(t*Math.PI);ellipsoid([xx,frontY(xx,zz)+.015,zz],[.024,.018,.014],[75,52,41],10,6)}
+for(const up of [-1,1])for(let j=0;j<12;j++){let t=j/11,xx=x+(t-.5)*.28,zz=z+up*(.052*Math.sin(t*Math.PI));ellipsoid([xx,frontY(xx,zz)+.043,zz],[.016,.021,.012],[158,109,94],10,6)}}
+// Lip volumes and mouth seam.
+for(let j=0;j<20;j++){let t=j/19,x=(t-.5)*.47,amp=Math.sin(Math.PI*t),z=-.49,y=frontY(x,z);ellipsoid([x,y+.023*amp,z+.021*amp],[.022,.022*amp+.003,.024*amp+.003],[159,91,81],10,8);ellipsoid([x,y+.028*amp,z-.031*amp],[.022,.022*amp+.004,.024*amp+.002],[178,106,94],10,8);ellipsoid([x,y+.041*amp,z-.004],[.019,.004,.006*amp+.002],[105,60,55],10,6)}
+// Short hair surface follows skull, with a natural hairline.
+for(let j=0;j<64;j++){let a=j*2*Math.PI/64,b=(j+1)*2*Math.PI/64;const low=t=>.05+.65*Math.max(0,Math.sin(t))+.16*Math.max(0,-Math.sin(t));const hp=(t,k)=>{let z=low(t)+(1.04-low(t))*k,p=headPoint(z,t);return [p[0]*1.032,-.08+(p[1]+.08)*1.035,p[2]+.027]};for(let i=0;i<18;i++){let k=i/18,l=(i+1)/18;face([hp(a,k),hp(b,k),hp(b,l),hp(a,l)],[65+(j%3)*2,49+(j%3)*2,41+(j%3)*2])}}
+function drawMesh(){const [c,w,h]=setup($('head')),scale=Math.min(w,h)*.29*orbit.zoom,az=orbit.az,el=orbit.el;
+ const camera=v=>[v[0]*Math.cos(az)+v[1]*Math.sin(az),v[2]*Math.cos(el)-(v[1]*Math.cos(az)-v[0]*Math.sin(az))*Math.sin(el),(v[1]*Math.cos(az)-v[0]*Math.sin(az))*Math.cos(el)+v[2]*Math.sin(el)];
+ const projectCam=a=>{let f=5/Math.max(2,5-a[2]*.55);return [w/2+a[0]*scale*f,h*.46-a[1]*scale*f,a[2]]},project=v=>projectCam(camera(v));
+ let q=base&&latest?mul(inv(base),latest.q):[0,0,0,1];if($('invert').checked)q=inv(q);const world=v=>camera(rot(v,q));
+ function line(a,b,color,width=1){c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.moveTo(a[0],a[1]);c.lineTo(b[0],b[1]);c.stroke()}
+ const grd=c.createRadialGradient(w*.5,h*.4,10,w*.5,h*.5,Math.max(w,h)*.65);grd.addColorStop(0,'#24303e');grd.addColorStop(1,'#10151c');c.fillStyle=grd;c.fillRect(0,0,w,h);
+ for(let i=-4;i<=4;i++){line(project([i*.4,-1.6,-1.56]),project([i*.4,1.6,-1.56]),'#384452');line(project([-1.6,i*.4,-1.56]),project([1.6,i*.4,-1.56]),'#384452')}
+ const origin=project([0,0,-1.56]);[[[1.6,0,-1.56],'#ed8888','X'],[[0,1.6,-1.56],'#7ab7ff','Y'],[[0,0,-.5],'#8be2b1','Z']].forEach(([v,col,l])=>{let p=project(v);line(origin,p,col,1.5);c.fillStyle=col;c.font='12px sans-serif';c.fillText(l,p[0]+5,p[1]-4)});
+ const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],sub=(a,b)=>a.map((x,i)=>x-b[i]);
+ const faces=[];for(const f of mesh){const v=f.vs.map(world),normal=cross(sub(v[1],v[0]),sub(v[2],v[0])),len=Math.hypot(...normal);if(len<1e-9)continue;let n=normal.map(x=>x/len);if(n[2]<0)n=n.map(x=>-x);const light=Math.max(0,n[0]*-.42+n[1]*.66+n[2]*.62),k=.48+.65*light;faces.push({vs:v.map(projectCam),depth:v.reduce((a,p)=>a+p[2],0)/v.length,color:'rgb('+f.color.map(x=>Math.min(255,Math.round(x*k))).join(',')+')'})}
+ faces.sort((a,b)=>a.depth-b.depth);for(const f of faces){c.beginPath();f.vs.forEach((p,i)=>i?c.lineTo(p[0],p[1]):c.moveTo(p[0],p[1]));c.closePath();c.fillStyle=f.color;c.fill();c.strokeStyle=f.color;c.lineWidth=.65;c.stroke()}
+ const a=projectCam(world([0,.95,-.42])),b=projectCam(world([0,1.62,-.42]));line(a,b,'#7ab7ff',2.5);c.fillStyle='#7ab7ff';c.beginPath();c.arc(b[0],b[1],4,0,Math.PI*2);c.fill();c.font='12px sans-serif';c.fillText('Forward',b[0]+7,b[1]-6);
+ c.font='11px sans-serif';c.fillStyle='#9baabd';c.fillText('View '+Math.round(orbit.az*D)+'° / '+Math.round(orbit.el*D)+'°  ·  '+Math.round(orbit.zoom*100)+'%',12,h-12);
+}
+const headCanvas=$('head');headCanvas.style.touchAction='none';headCanvas.style.cursor='grab';
+headCanvas.addEventListener('pointerdown',e=>{if(e.button!==0)return;drag={x:e.clientX,y:e.clientY,id:e.pointerId};headCanvas.setPointerCapture(e.pointerId);headCanvas.style.cursor='grabbing'});
+headCanvas.addEventListener('pointermove',e=>{if(!drag||drag.id!==e.pointerId)return;orbit.az=(orbit.az+(e.clientX-drag.x)*.009)%(2*Math.PI);orbit.el=Math.max(-Math.PI*.495,Math.min(Math.PI*.495,orbit.el+(e.clientY-drag.y)*.009));drag.x=e.clientX;drag.y=e.clientY;dirty=true});
+function stopDrag(){drag=null;headCanvas.style.cursor='grab'}
+headCanvas.addEventListener('pointerup',stopDrag);headCanvas.addEventListener('pointercancel',stopDrag);headCanvas.addEventListener('lostpointercapture',stopDrag);
+headCanvas.addEventListener('wheel',e=>{e.preventDefault();orbit.zoom=Math.max(.45,Math.min(3,orbit.zoom*Math.exp(-e.deltaY*.0015)));dirty=true},{passive:false});
+function resetView(){orbit={az:.22,el:.10,zoom:1};dirty=true}
+headCanvas.addEventListener('dblclick',resetView);$('resetView').onclick=resetView;
+
+let memoImage=null,memoBusy=false,memoError=false,memoLast=0;
+const mode=$('avatarMode');
+mode.onchange=()=>{dirty=true};
+function axisQuat(axis,a){const h=a/2,s=Math.sin(h);return [...axis.map(x=>x*s),Math.cos(h)]}
+function requestMemoji(){
+ if(memoBusy||performance.now()-memoLast<38)return;
+ memoLast=performance.now();memoBusy=true;
+ let q=base&&latest?mul(inv(base),latest.q):[0,0,0,1];if($('invert').checked)q=inv(q);
+ // Correct pitch sign for the Memoji display; preserve raw sensor measurements.
+ let mapped=[-q[0],q[2],-q[1],q[3]];
+ let viewQ=mul(axisQuat([1,0,0],orbit.el-.10),axisQuat([0,1,0],orbit.az-.22));
+ let a=mul(viewQ,mapped);
+ let img=new Image();
+ img.onload=()=>{memoImage=img;memoBusy=false;memoError=false;dirty=true};
+ img.onerror=()=>{memoBusy=false;memoError=true;mode.value="mesh";dirty=true};
+ img.src='http://127.0.0.1:8766/frame?x='+a[0].toFixed(6)+'&y='+a[1].toFixed(6)+'&z='+a[2].toFixed(6)+'&w='+a[3].toFixed(6)+'&t='+Date.now();
+}
+function drawHead(){
+ if(mode.value==='mesh'){drawMesh();return}
+ const [c,w,h]=setup($('head'));
+ const grd=c.createRadialGradient(w*.5,h*.4,5,w*.5,h*.5,Math.max(w,h)*.65);grd.addColorStop(0,'#293544');grd.addColorStop(1,'#10151c');c.fillStyle=grd;c.fillRect(0,0,w,h);
+ if(memoImage){const size=Math.min(w,h)*.98*orbit.zoom;c.drawImage(memoImage,(w-size)/2,(h-size)/2,size,size)}
+ else{c.fillStyle='#9baabd';c.font='14px sans-serif';c.textAlign='center';c.fillText(memoError?'Memoji unavailable · Select original model':'Loading Apple Memoji…',w/2,h/2);c.textAlign='left'}
+ c.fillStyle='#9baabd';c.font='12px sans-serif';c.fillText('Apple Memoji · Local native renderer / Experimental',12,20);
+ c.fillText('View '+Math.round((orbit.az-.22)*D)+'° / '+Math.round((orbit.el-.10)*D)+'° · '+Math.round(orbit.zoom*100)+'%',12,h-12);
+}
+setInterval(()=>{if(mode.value==='memoji')requestMemoji()},40);
+function drawPlot(){const [c,w,h]=setup($('plot'));let vals=history.flatMap(x=>x.v),max=Math.max(5,...vals.map(Math.abs));max=Math.ceil(max/5)*5;const x=t=>40+(t-(latest?.t||0)+8)/8*(w-50),y=v=>h/2-v/max*(h/2-20);c.font='11px sans-serif';c.fillStyle='#92a3b8';for(let i=-2;i<=2;i++){let v=i*max/2,p=y(v);c.strokeStyle='#2d3745';c.beginPath();c.moveTo(39,p);c.lineTo(w-8,p);c.stroke();c.fillText(fmt(v,0)+'°',3,p+4)}for(let i=0;i<3;i++){c.strokeStyle=colors[i];c.lineWidth=1.6;c.beginPath();history.forEach((s,j)=>j?c.lineTo(x(s.t),y(s.v[i])):c.moveTo(x(s.t),y(s.v[i])));c.stroke()}}
+function render(){if(dirty){drawHead();drawPlot();dirty=false}requestAnimationFrame(render)}window.addEventListener('resize',()=>dirty=true);render();poll();
+$('export').onclick=()=>{const header='seq,t,yaw_relative_deg,pitch_relative_deg,roll_relative_deg,yaw_raw_rad,pitch_raw_rad,roll_raw_rad,qx,qy,qz,qw,gx_rad_s,gy_rad_s,gz_rad_s,ax_g,ay_g,az_g';const lines=records.map(({s,v})=>[s.seq,s.t,...v,...s.angles,...s.q,...s.gyro,...s.acc].join(','));const url=URL.createObjectURL(new Blob([[header,...lines].join('\n')],{type:'text/csv'}));const a=document.createElement('a');a.href=url;a.download='airpods-motion-'+Date.now()+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+</script></body></html>
