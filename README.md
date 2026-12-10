@@ -2,11 +2,13 @@
 
 A lightweight, local macOS experiment for visualizing head orientation measured by compatible AirPods through Apple's Core Motion framework.
 
-[中文说明](README.zh-CN.md) · [Demo video (MP4)](docs/demo.mp4) · [MIT License](LICENSE)
+[中文说明](README.zh-CN.md) · [Live demo video (MP4)](docs/demo.mp4) · [Sensor-data replay (MP4)](docs/sensor-replay.mp4) · [MIT License](LICENSE)
 
 [![Recorded AirPods Pro 2 motion session](docs/demo-poster.png)](docs/demo.mp4)
 
-**Demo:** a 15-second, real sensor session captured on a Mac mini with AirPods Pro (2nd generation), then replayed at 1× speed using an original 3D avatar. 704 samples; measured session average about 47 Hz. The clip is a standalone visualization of recorded data, not a live screen recording or simulated motion. No camera, microphone, desktop capture, or raw session data is included in this repository.
+**Live demo:** an 18-second screen recording captured on 10 December 2026 on a Mac mini with AirPods Pro (2nd generation). It shows the live 3D Memoji renderer responding to head movement. The video is H.264/MP4 for broad browser compatibility. It contains no camera or microphone recording. The optional Memoji mode uses Apple system assets already installed on the user’s Mac; no Apple model files or frameworks are distributed here.
+
+A separate [sensor-data replay](docs/sensor-replay.mp4) visualizes a 15-second captured session (704 samples, about 47 Hz average) using the project’s original procedural avatar. It is a replay of recorded sensor data, not a live screen recording.
 
 ## Features
 

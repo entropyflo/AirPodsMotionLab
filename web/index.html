@@ -9,18 +9,20 @@
 <section class="panel"><h2>Raw Core Motion data</h2><table><tbody id="raw"></tbody></table><p class="note" id="detail">Waiting for samples…</p></section></div>
 <section class="panel" style="margin-top:16px"><h2>Suggested test procedure</h2><p>Face forward and calibrate. Hold still for 10 seconds, then turn slowly by a few degrees. Turn left/right within a comfortable range, look up/down, and tilt sideways. Return to center and compare drift, range, and dropouts. This measures orientation, not spatial position; absolute accuracy and end-to-end latency require an external reference.</p></section></main>
 <script>
-const $=id=>document.getElementById(id), D=180/Math.PI, colors=['#7ab7ff','#f5b76c','#8be2b1'];let seq=0,latest=null,base=null,baseAngles=null,lastAngles=null,history=[],records=[],ranges=null,relative=[0,0,0],rate=0,sd=[0,0,0],statusData=null,dirty=true;
+const $=id=>document.getElementById(id), D=180/Math.PI, colors=['#7ab7ff','#f5b76c','#8be2b1'];let seq=0,latest=null,base=null,baseAngles=null,lastAngles=null,history=[],records=[],ranges=null,relative=[0,0,0],rate=0,sd=[0,0,0],statusData=null,dirty=true,needsBaseline=true;
 const inv=q=>[-q[0],-q[1],-q[2],q[3]], mul=(a,b)=>[a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],a[3]*b[2]+a[0]*b[1]-a[1]*b[0]+a[2]*b[3],a[3]*b[3]-a[0]*b[0]-a[1]*b[1]-a[2]*b[2]];
 const rot=(v,q)=>mul(mul(q,[...v,0]),inv(q)).slice(0,3);const fmt=(n,p=2)=>Number.isFinite(n)?n.toFixed(p):'—';const wrap=x=>((x+180)%360+360)%360-180;
 function reset(){ranges=null;history=[];records=[];dirty=true}
-function zero(){if(!latest)return;base=latest.q.slice();baseAngles=latest.angles.map(x=>x*D);lastAngles=[0,0,0];relative=[0,0,0];reset()}
+function zero(){if(!latest){needsBaseline=true;resetView();return}base=latest.q.slice();baseAngles=latest.angles.map(x=>x*D);lastAngles=[0,0,0];relative=[0,0,0];needsBaseline=false;resetView();reset()}
 $('zero').onclick=zero;$('reset').onclick=reset;$('restart').onclick=async()=>{await fetch('/restart',{method:'POST'});};$('invert').onchange=()=>dirty=true;
 function consume(s){latest=s;if(!base){base=s.q.slice();baseAngles=s.angles.map(x=>x*D);lastAngles=[0,0,0]}const a=s.angles.map((x,i)=>wrap(x*D-baseAngles[i]));relative=a.map((x,i)=>lastAngles[i]+wrap(x-lastAngles[i]));lastAngles=relative.slice();const v=relative.slice();if(!ranges)ranges=v.map(x=>[x,x]);else v.forEach((x,i)=>{ranges[i][0]=Math.min(ranges[i][0],x);ranges[i][1]=Math.max(ranges[i][1],x)});history.push({t:s.t,v});while(history.length&&history[0].t<s.t-8)history.shift();records.push({s,v});if(records.length>30000)records.shift();dirty=true}
-async function poll(){try{const r=await fetch('/data?after='+seq,{cache:'no-store'});const d=await r.json();if(d.seq<seq){seq=0;base=null;reset()}statusData=d;for(const s of d.samples){if(s.seq>seq){consume(s);seq=s.seq}}const recent=latest?history.filter(h=>h.t>=latest.t-2):[];if(recent.length>1){rate=(recent.length-1)/(recent.at(-1).t-recent[0].t);sd=[0,1,2].map(i=>{const m=recent.reduce((a,h)=>a+h.v[i],0)/recent.length;return Math.sqrt(recent.reduce((a,h)=>a+(h.v[i]-m)**2,0)/recent.length)})}updateUI()}catch(e){$('status').className='status';$('status').textContent='Local bridge disconnected';}finally{setTimeout(poll,40)}}
+async function poll(){try{const r=await fetch('/data?after='+seq,{cache:'no-store'});const d=await r.json();if(d.seq<seq){seq=0;base=null;latest=null;relative=[0,0,0];needsBaseline=true;reset()}statusData=d;
+ // On a fresh page, calibrate using the newest live sample, not the oldest buffered sample.
+ if(needsBaseline){if(d.age>=0&&d.age<.7&&d.samples.length){base=null;consume(d.samples[d.samples.length-1]);needsBaseline=false;}seq=d.seq;}else{for(const s of d.samples){if(s.seq>seq){consume(s);seq=s.seq}}}const recent=latest?history.filter(h=>h.t>=latest.t-2):[];if(recent.length>1){rate=(recent.length-1)/(recent.at(-1).t-recent[0].t);sd=[0,1,2].map(i=>{const m=recent.reduce((a,h)=>a+h.v[i],0)/recent.length;return Math.sqrt(recent.reduce((a,h)=>a+(h.v[i]-m)**2,0)/recent.length)})}updateUI()}catch(e){$('status').className='status';$('status').textContent='Local bridge disconnected';}finally{setTimeout(poll,40)}}
 function updateUI(){let d=statusData,live=d.age>=0&&d.age<.7;$('status').className='status'+(live?' live':'');$('status').textContent=live?'● Receiving sensor data':d.status+' · '+(d.error||'No recent samples');$('age').textContent=d.age>=0?fmt(d.age*1000,0):'—';$('hz').textContent=live&&rate>0?fmt(rate,1):'—';if(!latest)return;['yaw','pitch','roll'].forEach((k,i)=>$(k).textContent=fmt(relative[i]));$('speed').textContent=fmt(Math.hypot(...latest.gyro)*D,1);$('ranges').innerHTML=['Yaw','Pitch','Roll'].map((k,i)=>'<tr><td>'+k+'</td><td>'+fmt(ranges?.[i][0])+'</td><td>'+fmt(ranges?.[i][1])+'</td><td>'+fmt(ranges?ranges[i][1]-ranges[i][0]:NaN)+'</td><td>'+fmt(sd[i],3)+'</td></tr>').join('');const row=(k,v)=>'<tr><td>'+k+'</td><td>'+v+'</td></tr>';$('raw').innerHTML=row('Raw yaw / pitch / roll (°)',latest.angles.map(x=>fmt(x*D)).join(' / '))+row('Quaternion x / y / z / w',latest.q.map(x=>fmt(x,4)).join(' / '))+row('Angular velocity x / y / z (°/s)',latest.gyro.map(x=>fmt(x*D,1)).join(' / '))+row('User acceleration x / y / z (g)',latest.acc.map(x=>fmt(x,3)).join(' / '))+row('Gravity x / y / z (g)',latest.gravity.map(x=>fmt(x,3)).join(' / '));$('detail').textContent='Sample #'+latest.seq+' · Auth '+d.auth+' · Available '+d.available+' · Recorded '+records.length+' samples'}
 function setup(c){const r=c.getBoundingClientRect(),d=devicePixelRatio||1,w=Math.max(1,Math.round(r.width*d)),h=Math.max(1,Math.round(r.height*d));if(c.width!==w||c.height!==h){c.width=w;c.height=h}const ctx=c.getContext('2d');ctx.setTransform(d,0,0,d,0,0);ctx.clearRect(0,0,r.width,r.height);return [ctx,r.width,r.height]}
 
-let orbit={az:.22,el:.10,zoom:1},drag=null;
+let orbit={az:0,el:0,zoom:1},drag=null;
 const mesh=[];
 function face(vs,color){mesh.push({vs,color})}
 const rings=[[-1.07,.015,-.05,.04],[-.97,.29,.02,.32],[-.83,.44,.01,.48],[-.66,.53,-.015,.57],[-.42,.65,-.025,.66],[-.15,.70,-.04,.70],[.12,.70,-.055,.73],[.36,.68,-.06,.72],[.59,.65,-.08,.68],[.79,.55,-.10,.56],[.96,.34,-.10,.37],[1.04,.015,-.10,.015]];
@@ -66,7 +68,7 @@ headCanvas.addEventListener('pointermove',e=>{if(!drag||drag.id!==e.pointerId)re
 function stopDrag(){drag=null;headCanvas.style.cursor='grab'}
 headCanvas.addEventListener('pointerup',stopDrag);headCanvas.addEventListener('pointercancel',stopDrag);headCanvas.addEventListener('lostpointercapture',stopDrag);
 headCanvas.addEventListener('wheel',e=>{e.preventDefault();orbit.zoom=Math.max(.45,Math.min(3,orbit.zoom*Math.exp(-e.deltaY*.0015)));dirty=true},{passive:false});
-function resetView(){orbit={az:.22,el:.10,zoom:1};dirty=true}
+function resetView(){orbit={az:0,el:0,zoom:1};dirty=true}
 headCanvas.addEventListener('dblclick',resetView);$('resetView').onclick=resetView;
 
 let memoImage=null,memoBusy=false,memoError=false,memoLast=0;
@@ -79,7 +81,7 @@ function requestMemoji(){
  let q=base&&latest?mul(inv(base),latest.q):[0,0,0,1];if($('invert').checked)q=inv(q);
  // Correct pitch sign for the Memoji display; preserve raw sensor measurements.
  let mapped=[-q[0],q[2],-q[1],q[3]];
- let viewQ=mul(axisQuat([1,0,0],orbit.el-.10),axisQuat([0,1,0],orbit.az-.22));
+ let viewQ=mul(axisQuat([1,0,0],orbit.el),axisQuat([0,1,0],orbit.az));
  let a=mul(viewQ,mapped);
  let img=new Image();
  img.onload=()=>{memoImage=img;memoBusy=false;memoError=false;dirty=true};
@@ -93,7 +95,7 @@ function drawHead(){
  if(memoImage){const size=Math.min(w,h)*.98*orbit.zoom;c.drawImage(memoImage,(w-size)/2,(h-size)/2,size,size)}
  else{c.fillStyle='#9baabd';c.font='14px sans-serif';c.textAlign='center';c.fillText(memoError?'Memoji unavailable · Select original model':'Loading Apple Memoji…',w/2,h/2);c.textAlign='left'}
  c.fillStyle='#9baabd';c.font='12px sans-serif';c.fillText('Apple Memoji · Local native renderer / Experimental',12,20);
- c.fillText('View '+Math.round((orbit.az-.22)*D)+'° / '+Math.round((orbit.el-.10)*D)+'° · '+Math.round(orbit.zoom*100)+'%',12,h-12);
+ c.fillText('View '+Math.round((orbit.az)*D)+'° / '+Math.round((orbit.el)*D)+'° · '+Math.round(orbit.zoom*100)+'%',12,h-12);
 }
 setInterval(()=>{if(mode.value==='memoji')requestMemoji()},40);
 function drawPlot(){const [c,w,h]=setup($('plot'));let vals=history.flatMap(x=>x.v),max=Math.max(5,...vals.map(Math.abs));max=Math.ceil(max/5)*5;const x=t=>40+(t-(latest?.t||0)+8)/8*(w-50),y=v=>h/2-v/max*(h/2-20);c.font='11px sans-serif';c.fillStyle='#92a3b8';for(let i=-2;i<=2;i++){let v=i*max/2,p=y(v);c.strokeStyle='#2d3745';c.beginPath();c.moveTo(39,p);c.lineTo(w-8,p);c.stroke();c.fillText(fmt(v,0)+'°',3,p+4)}for(let i=0;i<3;i++){c.strokeStyle=colors[i];c.lineWidth=1.6;c.beginPath();history.forEach((s,j)=>j?c.lineTo(x(s.t),y(s.v[i])):c.moveTo(x(s.t),y(s.v[i])));c.stroke()}}
